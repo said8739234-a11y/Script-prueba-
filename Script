@@ -1,0 +1,1491 @@
+-- Servicios
+local Workspace = game:GetService("Workspace")
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+-- Configuración visual (ESP / X-Ray)
+local COLOR_MI_BASE = Color3.fromRGB(160, 80, 255)    -- Morado para el timer de tu base
+local COLOR_OTRA_BASE = Color3.fromRGB(255, 255, 255)  -- Blanco para el timer de otras bases
+local COLOR_XRAY = Color3.fromRGB(0, 210, 255)        -- Cian para atravesar bases
+local ALTURA_SOBRE_TIMER = Vector3.new(0, 3.5, 0)      -- Altura sobre el timer
+local TRANSPARENCIA_XRAY = 0.55                        -- Transparencia del relleno del X-Ray
+local SOLO_SEGUNDOS_MAYORES_A_CERO = true              -- true: ignora 0s / false: permite 0s
+local MOSTRAR_TIMERS_SIN_DUENO = true                  -- Mantiene activos los segundos en bases sin dueño detectado
+local MOSTRAR_MI_TIMER = true                          -- true: muestra solo los segundos en tu base
+local DEBUG_AMIGOS = false                             -- true: imprime en consola qué detecta cerca de cada base
+local INVERTIR_ESTADO_AMIGOS = true                    -- true: corrige cuando el juego reporta amigos/cerrada al revés
+
+-- Configuración ESP Brainrot rival
+local BRAINROT_ESP_ACTIVADO = true
+local MOSTRAR_TODOS_LOS_BRAINROTS_RIVALES = true       -- true: muestra ESP en todos los rivales y destaca el mejor
+local SOLO_MEJOR_BRAINROT_RIVAL = false                -- true: oculta los demás y deja solo el BEST
+local MEJOR_GLOBAL_SOLO = false                        -- true: solo 1 BEST en todo el mapa; false: 1 BEST por base rival
+local COLOR_MEJOR_BRAINROT = Color3.fromRGB(255, 195, 35)
+local COLOR_OTRO_BRAINROT = Color3.fromRGB(185, 120, 255)
+local ALTURA_SOBRE_BRAINROT = Vector3.new(0, 4.2, 0)
+local DEBUG_BRAINROT = false                           -- true: imprime en consola los Brainrots detectados
+
+-- Configuración Alarma de Zona (Intrusos)
+local ALARMA_ZONA_ACTIVADA = true
+local RADIO_ZONA_METROS = 5                            -- Radio de alarma: 5 metros
+local RADIO_AVISO_METROS = 14                          -- Distancia previa para avisar cuánto falta para entrar
+local METRO_A_STUDS = 3.57                             -- Conversión aproximada metros -> studs en Roblox
+local MULTIPLICADOR_ANILLO_ZONA = 1.65                 -- Hace más grande el círculo visual de la zona
+local COOLDOWN_PITIDO = 1.3                            -- Segundos entre disparos de alarma
+local SONIDO_ALARMA_ID = "rbxassetid://3165700530"     -- Alert - Critical Danger Warning Alarm
+local USAR_POSICION_ACTUAL_AL_INICIAR = false          -- true: marca tu posición al ejecutar
+local ZONA_POSICION_INICIAL = nil                      -- Ej: Vector3.new(0, 5, 0) o nil para marcar con botón
+local MOSTRAR_ANILLO_ZONA = true                       -- Muestra el círculo de la zona en el suelo
+local MOSTRAR_BOTON_ZONA = true                        -- Botón compacto para marcar/quitar zona
+
+-- Configuración Globo Admin Panel (SOBRE EL RIVAL)
+local GLOBO_ADMIN_PANEL_ACTIVADO = true
+local MOSTRAR_GLOBO_EN_TODOS_LOS_RIVALES = false       -- true: pone el globo a todos los rivales; false: solo a los que entran al círculo/radio
+local MOSTRAR_GLOBO_SIN_ZONA = true                    -- true: si no hay zona marcada, igual se lo pone a rivales dentro de RADIO_ZONA_METROS de ti
+local ALTURA_GLOBO_ADMIN = Vector3.new(0, 5.6, 0)      -- Altura del globo sobre el rival
+local COLOR_GLOBO_ADMIN = Color3.fromRGB(160, 80, 255) -- Morado neón estilo hub/panel
+local BORDE_GLOBO_ADMIN = Color3.fromRGB(255, 55, 85)  -- Borde de alerta
+local RESALTAR_RIVAL_EN_ZONA = true                    -- Highlight visual sobre el rival con globo
+
+-- Colores del botón de estado (SOLO en bases de otros jugadores)
+local COLOR_BOTON_VERDE = Color3.fromRGB(45, 215, 110) -- Abierta para amigos -> "AMIGOS"
+local COLOR_BOTON_ROJO = Color3.fromRGB(235, 55, 75)   -- Cerrada -> "CERRADA"
+
+-- Configuración skin morada sutil dentro de tu base
+local SKIN_MORADA_EN_MI_BASE = true
+local COLOR_SKIN_EN_MI_BASE = Color3.fromRGB(160, 80, 255)
+local TRANSPARENCIA_SKIN_MORADA = 0.85
+local BORDE_SKIN_MORADA = 0.45
+local MARGEN_DENTRO_BASE = 4
+
+-- Configuración X-Ray (atraviesa bases)
+local XRAY_ACTIVADO = true
+local INCLUIR_MI_BASE_EN_XRAY = false
+
+-- Configuración círculo bajo los pies
+local CIRCULO_ACTIVADO = true
+local URL_CIRCULO = "https://raw.githubusercontent.com/said8739234-a11y/C-rculo-en-las-putas-patas/refs/heads/main/IMG_5068.png"
+local ARCHIVO_CIRCULO = "circulo_patas.png"
+local TAMANO_CIRCULO = 6.2 -- Más pequeño (antes 10.5)
+
+-- Carpeta donde guardaremos los ESP y Highlights
+local carpetaESP = Workspace:FindFirstChild("BaseESP_Folder")
+if not carpetaESP then
+	carpetaESP = Instance.new("Folder")
+	carpetaESP.Name = "BaseESP_Folder"
+	carpetaESP.Parent = Workspace
+end
+
+-- ==========================================
+-- MÓDULO: CÍRCULO BAJO LOS PIES (SIN ROTAR)
+-- ==========================================
+local function obtenerAssetCirculo()
+	if not CIRCULO_ACTIVADO then return nil end
+	if type(writefile) ~= "function" or type(getcustomasset) ~= "function" then
+		warn("Este entorno no soporta writefile/getcustomasset para el círculo.")
+		return nil
+	end
+
+	local okDescarga, imgData = pcall(function()
+		return game:HttpGet(URL_CIRCULO)
+	end)
+	if not okDescarga or not imgData then
+		warn("Error al descargar el círculo: " .. tostring(imgData))
+		return nil
+	end
+
+	local okAsset, assetId = pcall(function()
+		writefile(ARCHIVO_CIRCULO, imgData)
+		return getcustomasset(ARCHIVO_CIRCULO)
+	end)
+	if not okAsset then
+		warn("Error al cargar custom asset: " .. tostring(assetId))
+		return nil
+	end
+
+	return assetId
+end
+
+local assetCirculo = obtenerAssetCirculo()
+
+local function ponerCirculo(character)
+	if not assetCirculo or not character then return end
+
+	local rootPart = character:WaitForChild("HumanoidRootPart", 5)
+	local humanoid = character:WaitForChild("Humanoid", 5)
+	if not rootPart or not humanoid then return end
+
+	local viejo = character:FindFirstChild("CirculoPatasPart")
+	if viejo then viejo:Destroy() end
+
+	local alturaPies
+	if humanoid.RigType == Enum.HumanoidRigType.R15 then
+		alturaPies = -(humanoid.HipHeight + (rootPart.Size.Y / 2)) + 0.05
+	else
+		alturaPies = -3.05
+	end
+
+	local part = Instance.new("Part")
+	part.Name = "CirculoPatasPart"
+	part.Size = Vector3.new(TAMANO_CIRCULO, 0.05, TAMANO_CIRCULO)
+	part.Transparency = 1
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = false
+	part.Anchored = false
+	part.Massless = true
+	part.CFrame = rootPart.CFrame * CFrame.new(0, alturaPies, 0)
+	part.Parent = character
+
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = rootPart
+	weld.Part1 = part
+	weld.Parent = part
+
+	local surfaceGui = Instance.new("SurfaceGui")
+	surfaceGui.Name = "CirculoPatasGui"
+	surfaceGui.Face = Enum.NormalId.Top
+	surfaceGui.LightInfluence = 0
+	surfaceGui.AlwaysOnTop = false
+	surfaceGui.Adornee = part
+	surfaceGui.Parent = part
+
+	local img = Instance.new("ImageLabel")
+	img.Size = UDim2.new(1, 0, 1, 0)
+	img.BackgroundTransparency = 1
+	img.Image = assetCirculo
+	img.ScaleType = Enum.ScaleType.Crop
+	img.Parent = surfaceGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0.5, 0)
+	corner.Parent = img
+end
+
+if LocalPlayer.Character then
+	task.spawn(ponerCirculo, LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(ponerCirculo)
+
+-- ==========================================
+-- MÓDULO: SKIN MORADA SUTIL DENTRO DE TU BASE
+-- ==========================================
+local function actualizarSkinEnBase(dentroDeMiBase)
+	local char = LocalPlayer.Character
+	local nombreHighlight = "MiSkinMorada_ESP"
+	local existente = carpetaESP:FindFirstChild(nombreHighlight)
+
+	if not SKIN_MORADA_EN_MI_BASE or not dentroDeMiBase or not char then
+		if existente then existente:Destroy() end
+		return
+	end
+
+	if not existente then
+		existente = Instance.new("Highlight")
+		existente.Name = nombreHighlight
+		existente.DepthMode = Enum.HighlightDepthMode.Occluded
+		existente.Parent = carpetaESP
+	end
+
+	existente.Adornee = char
+	existente.FillColor = COLOR_SKIN_EN_MI_BASE
+	existente.OutlineColor = COLOR_SKIN_EN_MI_BASE
+	existente.FillTransparency = TRANSPARENCIA_SKIN_MORADA
+	existente.OutlineTransparency = BORDE_SKIN_MORADA
+end
+
+local function personajeDentroDeBase(base)
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root or not base or not base:IsA("Model") then
+		return false
+	end
+
+	local ok, cf, size = pcall(function()
+		return base:GetBoundingBox()
+	end)
+	if not ok or not cf or not size then
+		return false
+	end
+
+	local localPos = cf:PointToObjectSpace(root.Position)
+	local halfX = (size.X / 2) + MARGEN_DENTRO_BASE
+	local halfY = (size.Y / 2) + MARGEN_DENTRO_BASE + 4
+	local halfZ = (size.Z / 2) + MARGEN_DENTRO_BASE
+
+	return math.abs(localPos.X) <= halfX
+		and math.abs(localPos.Y) <= halfY
+		and math.abs(localPos.Z) <= halfZ
+end
+
+-- ==========================================
+-- MÓDULO: ESP + X-RAY + DETECCIÓN DE AMIGOS
+-- ==========================================
+local function extraerSegundos(texto)
+	if not texto or type(texto) ~= "string" then return nil end
+	local limpio = string.gsub(texto, "%s+", " ")
+
+	local min, seg = string.match(limpio, "(%d+)%s*:%s*(%d+)")
+	if min and seg then
+		return (tonumber(min) * 60) + tonumber(seg)
+	end
+
+	local m, s = string.match(limpio, "(%d+)%s*[mM]%s*(%d+)%s*[sS]")
+	if m and s then
+		return (tonumber(m) * 60) + tonumber(s)
+	end
+
+	local soloSeg = string.match(limpio, "(%d+)%s*[sS]")
+	if soloSeg then
+		return tonumber(soloSeg)
+	end
+
+	if #limpio <= 6 then
+		local num = string.match(limpio, "^%s*(%d+)%s*$")
+		if num then
+			return tonumber(num)
+		end
+	end
+
+	return nil
+end
+
+local function esColorVerde(c)
+	return c and c.G > 0.50 and c.G > (c.R + 0.10) and c.G > (c.B + 0.05)
+end
+
+local function esColorRojo(c)
+	return c and c.R > 0.50 and c.R > (c.G + 0.10) and c.R > (c.B + 0.10)
+end
+
+local function invertirEstado(estado)
+	if not INVERTIR_ESTADO_AMIGOS or not estado then
+		return estado
+	end
+	if estado == "abiertaAmigos" then
+		return "cerrada"
+	elseif estado == "cerrada" then
+		return "abiertaAmigos"
+	end
+	return estado
+end
+
+local function evaluarContenedorAmigos(contenedor, debugList)
+	local pistasAmigos = {
+		"friend", "friends", "amigo", "amigos", "allow friends", "friends only",
+		"open to friends", "friend access", "buddy", "crew", "party"
+	}
+	local pistasCerrada = {
+		"no friends", "disallow", "friends off", "locked", "closed", "cerrada", "private"
+	}
+
+	local function evaluarTexto(txt, origen)
+		if type(txt) ~= "string" or #txt == 0 then return nil end
+		local low = string.lower(txt)
+		for _, p in ipairs(pistasCerrada) do
+			if string.find(low, p, 1, true) then
+				if debugList then table.insert(debugList, "CERRADA por " .. origen .. ": " .. txt) end
+				return "cerrada"
+			end
+		end
+		for _, p in ipairs(pistasAmigos) do
+			if string.find(low, p, 1, true) then
+				if string.find(low, "off", 1, true) or string.find(low, "false", 1, true) or string.find(low, "disable", 1, true) then
+					if debugList then table.insert(debugList, "CERRADA(off) por " .. origen .. ": " .. txt) end
+					return "cerrada"
+				end
+				if debugList then table.insert(debugList, "AMIGOS por " .. origen .. ": " .. txt) end
+				return "abiertaAmigos"
+			end
+		end
+		return nil
+	end
+
+	if contenedor.GetAttributes then
+		for attrName, attrVal in pairs(contenedor:GetAttributes()) do
+			local lowName = string.lower(attrName)
+			if string.find(lowName, "friend", 1, true) or string.find(lowName, "amigo", 1, true) or string.find(lowName, "allow", 1, true) then
+				if attrVal == true then
+					if debugList then table.insert(debugList, "AMIGOS attr true: " .. attrName) end
+					return "abiertaAmigos"
+				elseif attrVal == false then
+					if debugList then table.insert(debugList, "CERRADA attr false: " .. attrName) end
+					return "cerrada"
+				end
+				local ev = evaluarTexto(tostring(attrVal), "attr:" .. attrName)
+				if ev then return ev end
+			end
+		end
+	end
+
+	local partesAmigosVerdes = 0
+	local partesBarreraRojas = 0
+
+	for _, obj in ipairs(contenedor:GetDescendants()) do
+		if obj:IsA("BoolValue") then
+			local n = string.lower(obj.Name)
+			if string.find(n, "friend", 1, true) or string.find(n, "amigo", 1, true) or string.find(n, "allow", 1, true) then
+				if debugList then table.insert(debugList, "BoolValue " .. obj.Name .. "=" .. tostring(obj.Value)) end
+				return obj.Value and "abiertaAmigos" or "cerrada"
+			end
+		elseif obj:IsA("StringValue") then
+			local ev = evaluarTexto(obj.Name .. " " .. obj.Value, "StringValue:" .. obj.Name)
+			if ev then return ev end
+		elseif obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+			local ev = evaluarTexto(obj.Text, obj.ClassName .. ":" .. obj.Name)
+			if ev then
+				if obj.BackgroundTransparency < 0.9 then
+					if esColorVerde(obj.BackgroundColor3) then return "abiertaAmigos" end
+					if esColorRojo(obj.BackgroundColor3) then return "cerrada" end
+				end
+				return ev
+			end
+		elseif obj:IsA("ProximityPrompt") then
+			local ev = evaluarTexto(obj.ActionText .. " " .. obj.ObjectText, "Prompt:" .. obj.Name)
+			if ev then return ev end
+		elseif obj:IsA("BasePart") then
+			local n = string.lower(obj.Name)
+			local esBarrera = string.find(n, "friend", 1, true) or string.find(n, "amigo", 1, true)
+				or string.find(n, "laser", 1, true) or string.find(n, "barrier", 1, true)
+				or string.find(n, "force", 1, true) or string.find(n, "shield", 1, true)
+				or string.find(n, "door", 1, true) or string.find(n, "gate", 1, true)
+			if esBarrera then
+				if esColorVerde(obj.Color) or (not obj.CanCollide and obj.Transparency >= 0.5) then
+					partesAmigosVerdes += 1
+				elseif esColorRojo(obj.Color) and obj.CanCollide then
+					partesBarreraRojas += 1
+				end
+			end
+		end
+	end
+
+	if partesAmigosVerdes > 0 and partesBarreraRojas == 0 then
+		if debugList then table.insert(debugList, "AMIGOS por barrera verde/abierta") end
+		return "abiertaAmigos"
+	elseif partesBarreraRojas > 0 then
+		if debugList then table.insert(debugList, "CERRADA por barrera roja") end
+		return "cerrada"
+	end
+
+	return nil
+end
+
+local function detectarEstadoAmigos(base, parteAncla, dueno)
+	local debugList = DEBUG_AMIGOS and {} or nil
+
+	local estadoBase = evaluarContenedorAmigos(base, debugList)
+	if estadoBase then
+		estadoBase = invertirEstado(estadoBase)
+		if DEBUG_AMIGOS and #debugList > 0 then
+			print("[ESP Amigos]", base.Name, estadoBase, table.concat(debugList, " | "))
+		end
+		return estadoBase
+	end
+
+	if dueno and dueno:FindFirstAttributes() then
+		local ev = evaluarContenedorAmigos(dueno, debugList)
+		if ev then return invertirEstado(ev) end
+	end
+
+	if parteAncla then
+		local posAncla = parteAncla.Position
+		for _, obj in ipairs(Workspace:GetChildren()) do
+			if obj ~= carpetaESP and obj ~= base and (obj:IsA("Model") or obj:IsA("Folder")) then
+				local pivotPos
+				if obj:IsA("Model") then
+					local ok, cf = pcall(function() return obj:GetPivot() end)
+					if ok and cf then pivotPos = cf.Position end
+				else
+					local p = obj:FindFirstChildWhichIsA("BasePart", true)
+					if p then pivotPos = p.Position end
+				end
+				if pivotPos and (pivotPos - posAncla).Magnitude <= 80 then
+					local ev = evaluarContenedorAmigos(obj, debugList)
+					if ev then
+						ev = invertirEstado(ev)
+						if DEBUG_AMIGOS and #debugList > 0 then
+							print("[ESP Amigos Cercano]", obj.Name, ev, table.concat(debugList, " | "))
+						end
+						return ev
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function obtenerJugadorDueno(base)
+	local jugadoresActivos = Players:GetPlayers()
+	local nombreBaseLower = string.lower(base.Name)
+
+	for _, plr in ipairs(jugadoresActivos) do
+		if string.find(nombreBaseLower, string.lower(plr.Name), 1, true)
+			or string.find(nombreBaseLower, string.lower(plr.DisplayName), 1, true) then
+			return plr
+		end
+	end
+
+	for _, valor in pairs(base:GetAttributes()) do
+		for _, plr in ipairs(jugadoresActivos) do
+			if valor == plr.Name or valor == plr.DisplayName or valor == plr.UserId or valor == tostring(plr.UserId) then
+				return plr
+			end
+		end
+	end
+
+	for _, obj in ipairs(base:GetDescendants()) do
+		if obj:IsA("ObjectValue") and obj.Value and obj.Value:IsA("Player") then
+			return obj.Value
+		end
+
+		if obj:IsA("StringValue") then
+			local v = string.lower(obj.Value)
+			for _, plr in ipairs(jugadoresActivos) do
+				if v == string.lower(plr.Name) or v == string.lower(plr.DisplayName) or v == tostring(plr.UserId) then
+					return plr
+				end
+			end
+		elseif obj:IsA("IntValue") or obj:IsA("NumberValue") then
+			for _, plr in ipairs(jugadoresActivos) do
+				if obj.Value == plr.UserId then
+					return plr
+				end
+			end
+		elseif obj:IsA("TextLabel") or obj:IsA("TextBox") then
+			local txt = string.lower(obj.Text)
+			if #txt > 0 then
+				for _, plr in ipairs(jugadoresActivos) do
+					if string.find(txt, string.lower(plr.Name), 1, true)
+						or string.find(txt, string.lower(plr.DisplayName), 1, true) then
+						return plr
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function jugadorEstaEnLinea(dueno)
+	if not dueno then return false end
+	return dueno.Parent == Players and Players:FindFirstChild(dueno.Name) ~= nil
+end
+
+local function obtenerParteYSegundos(base)
+	local parteAncla = nil
+	local mejorSegundos = nil
+
+	for _, obj in ipairs(base:GetDescendants()) do
+		if obj:IsA("TextLabel") or obj:IsA("TextBox") then
+			local s = extraerSegundos(obj.Text)
+			if s and (not mejorSegundos or s < mejorSegundos) then
+				mejorSegundos = s
+				local gui = obj:FindFirstAncestorOfClass("BillboardGui") or obj:FindFirstAncestorOfClass("SurfaceGui")
+				if gui then
+					if gui.Adornee and gui.Adornee:IsA("BasePart") then
+						parteAncla = gui.Adornee
+					elseif gui.Parent and gui.Parent:IsA("BasePart") then
+						parteAncla = gui.Parent
+					end
+				end
+			end
+		end
+	end
+
+	if not mejorSegundos then
+		for _, obj in ipairs(base:GetDescendants()) do
+			if (obj:IsA("IntValue") or obj:IsA("NumberValue")) then
+				local n = string.lower(obj.Name)
+				if string.find(n, "time") or string.find(n, "lock") or string.find(n, "timer") or string.find(n, "sec") then
+					mejorSegundos = obj.Value
+					break
+				end
+			end
+		end
+	end
+
+	if not mejorSegundos then
+		for attrName, attrVal in pairs(base:GetAttributes()) do
+			local n = string.lower(attrName)
+			if (string.find(n, "time") or string.find(n, "lock") or string.find(n, "timer")) and type(attrVal) == "number" then
+				mejorSegundos = attrVal
+				break
+			end
+		end
+	end
+
+	if not parteAncla then
+		if base:IsA("Model") then
+			parteAncla = base.PrimaryPart or base:FindFirstChildWhichIsA("BasePart", true)
+		elseif base:IsA("BasePart") then
+			parteAncla = base
+		end
+	end
+
+	return parteAncla, mejorSegundos
+end
+
+local function tieneSegundosActivos(segundos)
+	if type(segundos) ~= "number" then
+		return false
+	end
+	if SOLO_SEGUNDOS_MAYORES_A_CERO then
+		return segundos > 0
+	end
+	return segundos >= 0
+end
+
+local function eliminarXRayDeBase(idBase)
+	local highlight = carpetaESP:FindFirstChild("XRay_" .. idBase)
+	if highlight then highlight:Destroy() end
+end
+
+local function eliminarESPDeBase(idBase)
+	eliminarXRayDeBase(idBase)
+
+	local billboard = carpetaESP:FindFirstChild("ESP_" .. idBase)
+	if billboard then billboard:Destroy() end
+end
+
+local function obtenerBases()
+	local nombresCarpetas = { "Plots", "Bases", "Tycoons", "PlayerBases" }
+	for _, nombre in ipairs(nombresCarpetas) do
+		local carpeta = Workspace:FindFirstChild(nombre)
+		if carpeta then
+			return carpeta:GetChildren()
+		end
+	end
+
+	local candidatas = {}
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+			local n = string.lower(obj.Name)
+			if string.find(n, "base") or string.find(n, "plot") or string.find(n, "tycoon") then
+				table.insert(candidatas, obj)
+			end
+		end
+	end
+
+	if #candidatas > 0 then
+		return candidatas
+	end
+
+	return Workspace:GetChildren()
+end
+
+local function limpiarObsoletos(idsActivos)
+	for _, obj in ipairs(carpetaESP:GetChildren()) do
+		if obj.Name ~= "MiSkinMorada_ESP"
+			and obj.Name ~= "ZonaAlarma_Part"
+			and not string.match(obj.Name, "^Brainrot")
+			and not string.match(obj.Name, "^AdminGlobo_") then
+			local id = string.match(obj.Name, "_(.+)$")
+			if id and not idsActivos[id] then
+				obj:Destroy()
+			end
+		end
+	end
+end
+
+local function actualizarESP(base, idsActivos, estadoSkin)
+	if not base:IsA("Model") then return end
+
+	local idBase = base:GetDebugId()
+	local dueno = obtenerJugadorDueno(base)
+	local enLinea = jugadorEstaEnLinea(dueno)
+	local esMia = (dueno == LocalPlayer)
+
+	if esMia and personajeDentroDeBase(base) then
+		estadoSkin.dentro = true
+	end
+
+	local parteAncla, segundos = obtenerParteYSegundos(base)
+	local estadoAmigos = detectarEstadoAmigos(base, parteAncla, dueno)
+	local esAbiertaAmigos = (estadoAmigos == "abiertaAmigos")
+
+	if not parteAncla or (not tieneSegundosActivos(segundos) and not esAbiertaAmigos) then
+		eliminarESPDeBase(idBase)
+		return
+	end
+
+	if not dueno and not MOSTRAR_TIMERS_SIN_DUENO then
+		eliminarESPDeBase(idBase)
+		return
+	end
+
+	idsActivos[idBase] = true
+
+	local colorTexto = esMia and COLOR_MI_BASE or COLOR_OTRA_BASE
+
+	local mostrarXRayEnEstaBase = XRAY_ACTIVADO
+		and enLinea
+		and (INCLUIR_MI_BASE_EN_XRAY or not esMia)
+
+	local nombreXRay = "XRay_" .. idBase
+	local highlight = carpetaESP:FindFirstChild(nombreXRay)
+
+	if mostrarXRayEnEstaBase then
+		if not highlight then
+			highlight = Instance.new("Highlight")
+			highlight.Name = nombreXRay
+			highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			highlight.FillTransparency = TRANSPARENCIA_XRAY
+			highlight.OutlineTransparency = 0
+			highlight.Parent = carpetaESP
+		end
+		highlight.Adornee = base
+		highlight.FillColor = COLOR_XRAY
+		highlight.OutlineColor = COLOR_XRAY
+	else
+		eliminarXRayDeBase(idBase)
+	end
+
+	local nombreESP = "ESP_" .. idBase
+	local billboard = carpetaESP:FindFirstChild(nombreESP)
+
+	if esMia and not MOSTRAR_MI_TIMER then
+		if billboard then billboard:Destroy() end
+		return
+	end
+
+	if not billboard then
+		billboard = Instance.new("BillboardGui")
+		billboard.Name = nombreESP
+		billboard.AlwaysOnTop = true
+		billboard.MaxDistance = 1000
+		billboard.StudsOffset = ALTURA_SOBRE_TIMER
+		billboard.Parent = carpetaESP
+
+		local frame = Instance.new("Frame")
+		frame.Name = "Fondo"
+		frame.Size = UDim2.new(1, 0, 1, 0)
+		frame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+		frame.BackgroundTransparency = 0.25
+		frame.BorderSizePixel = 0
+		frame.Parent = billboard
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = frame
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Name = "Borde"
+		stroke.Thickness = 1.5
+		stroke.Parent = frame
+
+		local label = Instance.new("TextLabel")
+		label.Name = "Info"
+		label.BackgroundTransparency = 1
+		label.Font = Enum.Font.GothamBold
+		label.TextSize = 14
+		label.TextStrokeTransparency = 0.5
+		label.Parent = frame
+
+		local botonEstado = Instance.new("TextButton")
+		botonEstado.Name = "BotonEstado"
+		botonEstado.Size = UDim2.new(1, -10, 0, 20)
+		botonEstado.Position = UDim2.new(0, 5, 0, 26)
+		botonEstado.BorderSizePixel = 0
+		botonEstado.Font = Enum.Font.GothamBold
+		botonEstado.TextSize = 11
+		botonEstado.TextColor3 = Color3.fromRGB(15, 15, 20)
+		botonEstado.AutoButtonColor = false
+		botonEstado.Parent = frame
+
+		local btnCorner = Instance.new("UICorner")
+		btnCorner.CornerRadius = UDim.new(0, 6)
+		btnCorner.Parent = botonEstado
+	end
+
+	billboard.Adornee = parteAncla
+
+	local frame = billboard:FindFirstChild("Fondo")
+	local stroke = frame:FindFirstChild("Borde")
+	local label = frame:FindFirstChild("Info")
+	local botonEstado = frame:FindFirstChild("BotonEstado")
+
+	stroke.Color = colorTexto
+	label.TextColor3 = colorTexto
+	label.Text = segundos and (tostring(segundos) .. "s") or "0s"
+
+	if esMia then
+		billboard.Size = UDim2.new(0, 80, 0, 30)
+		label.Size = UDim2.new(1, -6, 1, -4)
+		label.Position = UDim2.new(0, 3, 0, 2)
+		botonEstado.Visible = false
+	else
+		billboard.Size = UDim2.new(0, 112, 0, 52)
+		label.Size = UDim2.new(1, -6, 0, 22)
+		label.Position = UDim2.new(0, 3, 0, 2)
+		botonEstado.Visible = true
+
+		if esAbiertaAmigos then
+			botonEstado.BackgroundColor3 = COLOR_BOTON_VERDE
+			botonEstado.Text = "AMIGOS"
+		else
+			botonEstado.BackgroundColor3 = COLOR_BOTON_ROJO
+			botonEstado.Text = "CERRADA"
+		end
+	end
+end
+
+-- ==========================================
+-- MÓDULO: ESP BRAINROT RIVAL (MEJOR GENERADOR)
+-- ==========================================
+local SUFIJOS_MONTO = {
+	k = 1e3,
+	m = 1e6,
+	b = 1e9,
+	t = 1e12,
+	qa = 1e15,
+	qi = 1e18,
+}
+
+local function parsearGeneracion(texto, nombreLabel)
+	if type(texto) ~= "string" or #texto == 0 then return nil end
+	local low = string.lower(texto)
+	local lowName = string.lower(nombreLabel or "")
+
+	local tieneIndicador = string.find(low, "/s", 1, true)
+		or string.find(low, "sec", 1, true)
+		or string.find(low, "per", 1, true)
+		or string.find(low, "$", 1, true)
+		or string.find(lowName, "rate", 1, true)
+		or string.find(lowName, "gen", 1, true)
+		or string.find(lowName, "income", 1, true)
+		or string.find(lowName, "mps", 1, true)
+
+	if not tieneIndicador then
+		return nil
+	end
+
+	local numStr, suf = string.match(low, "([%d%.]+)%s*([kmbt]|qa|qi)?%s*/%s*s")
+	if not numStr then
+		numStr, suf = string.match(low, "%$?%s*([%d%.]+)%s*([kmbt]|qa|qi)?")
+	end
+
+	local valor = tonumber(numStr)
+	if not valor then return nil end
+
+	local mult = (suf and SUFIJOS_MONTO[suf]) or 1
+	local total = valor * mult
+	if total <= 0 or total > 1e14 then
+		return nil
+	end
+
+	local etiqueta = (suf and (numStr .. string.upper(suf)) or numStr) .. "/s"
+	return total, etiqueta
+end
+
+local function obtenerAnclaCercana(instancia, base)
+	local gui = instancia:FindFirstAncestorOfClass("BillboardGui") or instancia:FindFirstAncestorOfClass("SurfaceGui")
+	if gui then
+		if gui.Adornee and gui.Adornee:IsA("BasePart") then
+			return gui.Adornee, gui.Adornee:FindFirstAncestorOfClass("Model") or base
+		elseif gui.Parent and gui.Parent:IsA("BasePart") then
+			return gui.Parent, gui.Parent:FindFirstAncestorOfClass("Model") or base
+		end
+	end
+	local modelo = instancia:FindFirstAncestorOfClass("Model")
+	if modelo and modelo ~= base then
+		local part = modelo.PrimaryPart or modelo:FindFirstChildWhichIsA("BasePart", true)
+		if part then return part, modelo end
+	end
+	return nil, nil
+end
+
+local function obtenerDatosBrainrot(modelo, base)
+	local mejorRate = nil
+	local mejorTexto = nil
+	local parteAncla = modelo.PrimaryPart or modelo:FindFirstChildWhichIsA("BasePart", true)
+
+	for attrName, attrVal in pairs(modelo:GetAttributes()) do
+		local low = string.lower(attrName)
+		if (string.find(low, "rate", 1, true) or string.find(low, "gen", 1, true) or string.find(low, "income", 1, true) or string.find(low, "mps", 1, true)) then
+			if type(attrVal) == "number" and attrVal > 0 and attrVal <= 1e14 then
+				mejorRate = attrVal
+				mejorTexto = tostring(attrVal) .. "/s"
+			end
+		end
+	end
+
+	for _, obj in ipairs(modelo:GetDescendants()) do
+		if obj:IsA("TextLabel") or obj:IsA("TextBox") then
+			local rate, etiq = parsearGeneracion(obj.Text, obj.Name)
+			if rate and (not mejorRate or rate > mejorRate) then
+				mejorRate = rate
+				mejorTexto = etiq
+				local anclaGui = obtenerAnclaCercana(obj, base)
+				if anclaGui then parteAncla = anclaGui end
+			end
+		elseif (obj:IsA("NumberValue") or obj:IsA("IntValue")) then
+			local n = string.lower(obj.Name)
+			if (string.find(n, "rate", 1, true) or string.find(n, "gen", 1, true) or string.find(n, "income", 1, true)) and obj.Value > 0 and obj.Value <= 1e14 then
+				if not mejorRate or obj.Value > mejorRate then
+					mejorRate = obj.Value
+					mejorTexto = tostring(obj.Value) .. "/s"
+				end
+			end
+		end
+	end
+
+	if not mejorRate or not parteAncla then
+		return nil
+	end
+
+	return {
+		modelo = modelo,
+		ancla = parteAncla,
+		rate = mejorRate,
+		textoRate = mejorTexto,
+		nombre = modelo.Name,
+	}
+end
+
+local function buscarBrainrotsRivales(bases)
+	local rivalesPorBase = {}
+	local todosRivales = {}
+	local vistos = {}
+
+	for _, base in ipairs(bases) do
+		if base:IsA("Model") then
+			local dueno = obtenerJugadorDueno(base)
+			if dueno ~= LocalPlayer then
+				local listaBase = {}
+
+				for _, obj in ipairs(base:GetDescendants()) do
+					if obj:IsA("Model") and obj ~= base and not vistos[obj] then
+						local datos = obtenerDatosBrainrot(obj, base)
+						if datos then
+							vistos[obj] = true
+							datos.idBase = base:GetDebugId()
+							table.insert(listaBase, datos)
+							table.insert(todosRivales, datos)
+							if DEBUG_BRAINROT then
+								print("[Brainrot Rival]", base.Name, datos.nombre, datos.textoRate)
+							end
+						end
+					end
+				end
+
+				if #listaBase == 0 then
+					for _, obj in ipairs(base:GetDescendants()) do
+						if obj:IsA("TextLabel") or obj:IsA("TextBox") then
+							local rate, etiq = parsearGeneracion(obj.Text, obj.Name)
+							if rate then
+								local ancla, modeloObj = obtenerAnclaCercana(obj, base)
+								if ancla and not vistos[modeloObj or ancla] then
+									local target = modeloObj or ancla
+									vistos[target] = true
+									local datos = {
+										modelo = target,
+										ancla = ancla,
+										rate = rate,
+										textoRate = etiq,
+										nombre = (modeloObj and modeloObj.Name) or "Brainrot",
+										idBase = base:GetDebugId(),
+									}
+									table.insert(listaBase, datos)
+									table.insert(todosRivales, datos)
+								end
+							end
+						end
+					end
+				end
+
+				if #listaBase > 0 then
+					rivalesPorBase[base:GetDebugId()] = listaBase
+				end
+			end
+		end
+	end
+
+	local mejoresIds = {}
+
+	if MEJOR_GLOBAL_SOLO then
+		local mejorGlobal = nil
+		for _, item in ipairs(todosRivales) do
+			if not mejorGlobal or item.rate > mejorGlobal.rate then
+				mejorGlobal = item
+			end
+		end
+		if mejorGlobal then
+			mejoresIds[mejorGlobal.modelo:GetDebugId()] = true
+		end
+	else
+		for _, listaBase in pairs(rivalesPorBase) do
+			local mejor = nil
+			for _, item in ipairs(listaBase) do
+				if not mejor or item.rate > mejor.rate then
+					mejor = item
+				end
+			end
+			if mejor then
+				mejoresIds[mejor.modelo:GetDebugId()] = true
+			end
+		end
+	end
+
+	return todosRivales, mejoresIds
+end
+
+local function limpiarBrainrotsObsoletos(idsActivos)
+	for _, obj in ipairs(carpetaESP:GetChildren()) do
+		if string.match(obj.Name, "^Brainrot") then
+			local id = string.match(obj.Name, "_(.+)$")
+			if id and not idsActivos[id] then
+				obj:Destroy()
+			end
+		end
+	end
+end
+
+local function actualizarESPBrainrots(bases)
+	local idsActivos = {}
+	if not BRAINROT_ESP_ACTIVADO then
+		limpiarBrainrotsObsoletos(idsActivos)
+		return
+	end
+
+	local todosRivales, mejoresIds = buscarBrainrotsRivales(bases)
+
+	for _, item in ipairs(todosRivales) do
+		local id = item.modelo:GetDebugId()
+		local esMejor = mejoresIds[id] == true
+
+		if SOLO_MEJOR_BRAINROT_RIVAL and not esMejor then
+			continue
+		end
+		if not MOSTRAR_TODOS_LOS_BRAINROTS_RIVALES and not esMejor then
+			continue
+		end
+
+		idsActivos[id] = true
+		local color = esMejor and COLOR_MEJOR_BRAINROT or COLOR_OTRO_BRAINROT
+
+		local nombreHL = "BrainrotHL_" .. id
+		local hl = carpetaESP:FindFirstChild(nombreHL)
+		if not hl then
+			hl = Instance.new("Highlight")
+			hl.Name = nombreHL
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.FillTransparency = esMejor and 0.45 or 0.72
+			hl.OutlineTransparency = 0
+			hl.Parent = carpetaESP
+		end
+		hl.Adornee = item.modelo
+		hl.FillColor = color
+		hl.OutlineColor = color
+
+		local nombreBB = "BrainrotBB_" .. id
+		local bb = carpetaESP:FindFirstChild(nombreBB)
+		if not bb then
+			bb = Instance.new("BillboardGui")
+			bb.Name = nombreBB
+			bb.Size = UDim2.new(0, 152, 0, 44)
+			bb.AlwaysOnTop = true
+			bb.MaxDistance = 1000
+			bb.StudsOffset = ALTURA_SOBRE_BRAINROT
+			bb.Parent = carpetaESP
+
+			local frame = Instance.new("Frame")
+			frame.Name = "Fondo"
+			frame.Size = UDim2.new(1, 0, 1, 0)
+			frame.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
+			frame.BackgroundTransparency = 0.22
+			frame.BorderSizePixel = 0
+			frame.Parent = bb
+
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0, 8)
+			corner.Parent = frame
+
+			local stroke = Instance.new("UIStroke")
+			stroke.Name = "Borde"
+			stroke.Thickness = esMejor and 2.2 or 1.2
+			stroke.Parent = frame
+
+			local label = Instance.new("TextLabel")
+			label.Name = "Info"
+			label.Size = UDim2.new(1, -8, 1, -4)
+			label.Position = UDim2.new(0, 4, 0, 2)
+			label.BackgroundTransparency = 1
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 12
+			label.TextWrapped = true
+			label.TextStrokeTransparency = 0.45
+			label.Parent = frame
+		end
+
+		bb.Adornee = item.ancla
+		local frame = bb:FindFirstChild("Fondo")
+		local stroke = frame:FindFirstChild("Borde")
+		local label = frame:FindFirstChild("Info")
+
+		stroke.Color = color
+		stroke.Thickness = esMejor and 2.2 or 1.2
+		label.TextColor3 = color
+		local prefijo = esMejor and "BEST • " or ""
+		label.Text = prefijo .. item.nombre .. "\n" .. item.textoRate
+	end
+
+	limpiarBrainrotsObsoletos(idsActivos)
+end
+
+-- ==========================================
+-- MÓDULO: GLOBO ADMIN PANEL (SOBRE EL RIVAL)
+-- ==========================================
+local function limpiarGlobosAdminObsoletos(activosUserIds)
+	for _, obj in ipairs(carpetaESP:GetChildren()) do
+		if string.match(obj.Name, "^AdminGlobo_BB_") then
+			local uid = tonumber(string.match(obj.Name, "^AdminGlobo_BB_(%d+)$"))
+			if uid and not activosUserIds[uid] then
+				obj:Destroy()
+			end
+		elseif string.match(obj.Name, "^AdminGlobo_HL_") then
+			local uid = tonumber(string.match(obj.Name, "^AdminGlobo_HL_(%d+)$"))
+			if uid and not activosUserIds[uid] then
+				obj:Destroy()
+			end
+		end
+	end
+end
+
+local function actualizarGlobosAdminSobreRivales(rivalesConGlobo)
+	local activos = {}
+
+	if not GLOBO_ADMIN_PANEL_ACTIVADO then
+		limpiarGlobosAdminObsoletos(activos)
+		return
+	end
+
+	local pulso = 0.5 + 0.5 * math.sin(os.clock() * 8)
+
+	for _, data in ipairs(rivalesConGlobo) do
+		local plr = data.player
+		local char = plr and plr.Character
+		local root = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+		if plr and char and root then
+			local uid = plr.UserId
+			activos[uid] = true
+
+			local nombreBB = "AdminGlobo_BB_" .. tostring(uid)
+			local bb = carpetaESP:FindFirstChild(nombreBB)
+			if not bb then
+				bb = Instance.new("BillboardGui")
+				bb.Name = nombreBB
+				bb.Size = UDim2.new(0, 158, 0, 64)
+				bb.AlwaysOnTop = true
+				bb.MaxDistance = 320
+				bb.StudsOffset = ALTURA_GLOBO_ADMIN
+				bb.Parent = carpetaESP
+
+				local globo = Instance.new("Frame")
+				globo.Name = "Globo"
+				globo.Size = UDim2.new(1, 0, 1, -12)
+				globo.Position = UDim2.new(0, 0, 0, 0)
+				globo.BackgroundColor3 = Color3.fromRGB(16, 12, 26)
+				globo.BackgroundTransparency = 0.06
+				globo.BorderSizePixel = 0
+				globo.Parent = bb
+
+				local corner = Instance.new("UICorner")
+				corner.CornerRadius = UDim.new(0, 14)
+				corner.Parent = globo
+
+				local stroke = Instance.new("UIStroke")
+				stroke.Name = "Borde"
+				stroke.Thickness = 2.2
+				stroke.Color = BORDE_GLOBO_ADMIN
+				stroke.Parent = globo
+
+				local badge = Instance.new("TextLabel")
+				badge.Name = "Badge"
+				badge.Size = UDim2.new(1, -8, 0, 22)
+				badge.Position = UDim2.new(0, 4, 0, 3)
+				badge.BackgroundTransparency = 1
+				badge.Font = Enum.Font.FredokaOne
+				badge.TextSize = 13
+				badge.TextColor3 = COLOR_GLOBO_ADMIN
+				badge.Text = "ADMIN PANEL"
+				badge.Parent = globo
+
+				local sub = Instance.new("TextLabel")
+				sub.Name = "Sub"
+				sub.Size = UDim2.new(1, -8, 0, 18)
+				sub.Position = UDim2.new(0, 4, 0, 25)
+				sub.BackgroundTransparency = 1
+				sub.Font = Enum.Font.GothamBold
+				sub.TextSize = 10
+				sub.TextColor3 = Color3.fromRGB(240, 235, 255)
+				sub.TextTruncate = Enum.TextTruncate.AtEnd
+				sub.Parent = globo
+
+				local cola = Instance.new("Frame")
+				cola.Name = "Cola"
+				cola.AnchorPoint = Vector2.new(0.5, 0)
+				cola.Position = UDim2.new(0.5, 0, 1, -15)
+				cola.Size = UDim2.new(0, 13, 0, 13)
+				cola.Rotation = 45
+				cola.BackgroundColor3 = Color3.fromRGB(16, 12, 26)
+				cola.BorderSizePixel = 0
+				cola.Parent = bb
+
+				local colaStroke = Instance.new("UIStroke")
+				colaStroke.Thickness = 1.8
+				colaStroke.Color = BORDE_GLOBO_ADMIN
+				colaStroke.Parent = cola
+			end
+
+			bb.Adornee = root
+			bb.StudsOffset = ALTURA_GLOBO_ADMIN + Vector3.new(0, pulso * 0.45, 0)
+
+			local globo = bb:FindFirstChild("Globo")
+			local stroke = globo and globo:FindFirstChild("Borde")
+			local sub = globo and globo:FindFirstChild("Sub")
+			if stroke then
+				stroke.Color = BORDE_GLOBO_ADMIN:Lerp(COLOR_GLOBO_ADMIN, pulso * 0.5)
+			end
+			if sub then
+				sub.Text = string.format("%s • %.1fm", plr.DisplayName or plr.Name, data.metros)
+			end
+
+			local nombreHL = "AdminGlobo_HL_" .. tostring(uid)
+			local hl = carpetaESP:FindFirstChild(nombreHL)
+			if RESALTAR_RIVAL_EN_ZONA then
+				if not hl then
+					hl = Instance.new("Highlight")
+					hl.Name = nombreHL
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.FillTransparency = 0.62
+					hl.OutlineTransparency = 0
+					hl.Parent = carpetaESP
+				end
+				hl.Adornee = char
+				hl.FillColor = COLOR_GLOBO_ADMIN
+				hl.OutlineColor = BORDE_GLOBO_ADMIN
+			elseif hl then
+				hl:Destroy()
+			end
+		end
+	end
+
+	limpiarGlobosAdminObsoletos(activos)
+end
+
+-- ==========================================
+-- MÓDULO: ALARMA DE ZONA (5 METROS + SONIDO)
+-- ==========================================
+local zonaMarcada = ZONA_POSICION_INICIAL
+local ultimoPitido = 0
+
+local function crearGuiAlarma()
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+	if not playerGui then return nil, nil end
+
+	local viejo = playerGui:FindFirstChild("ZonaAlarma_GUI")
+	if viejo then viejo:Destroy() end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "ZonaAlarma_GUI"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.Parent = playerGui
+
+	local banner = Instance.new("Frame")
+	banner.Name = "BannerAdvertencia"
+	banner.AnchorPoint = Vector2.new(0.5, 0)
+	banner.Position = UDim2.new(0.5, 0, 0.04, 0)
+	banner.Size = UDim2.new(0, 246, 0, 46)
+	banner.BackgroundColor3 = Color3.fromRGB(25, 8, 12)
+	banner.BackgroundTransparency = 0.12
+	banner.BorderSizePixel = 0
+	banner.Visible = false
+	banner.Parent = gui
+
+	local bCorner = Instance.new("UICorner")
+	bCorner.CornerRadius = UDim.new(0, 10)
+	bCorner.Parent = banner
+
+	local bStroke = Instance.new("UIStroke")
+	bStroke.Color = Color3.fromRGB(255, 55, 85)
+	bStroke.Thickness = 2
+	bStroke.Parent = banner
+
+	local titulo = Instance.new("TextLabel")
+	titulo.Name = "Titulo"
+	titulo.Size = UDim2.new(1, -10, 0, 22)
+	titulo.Position = UDim2.new(0, 5, 0, 3)
+	titulo.BackgroundTransparency = 1
+	titulo.Font = Enum.Font.FredokaOne
+	titulo.TextSize = 17
+	titulo.TextColor3 = Color3.fromRGB(255, 70, 95)
+	titulo.Text = "ADVERTENCIA"
+	titulo.Parent = banner
+
+	local detalle = Instance.new("TextLabel")
+	detalle.Name = "Detalle"
+	detalle.Size = UDim2.new(1, -10, 0, 17)
+	detalle.Position = UDim2.new(0, 5, 0, 25)
+	detalle.BackgroundTransparency = 1
+	detalle.Font = Enum.Font.GothamBold
+	detalle.TextSize = 11
+	detalle.TextColor3 = Color3.fromRGB(255, 225, 230)
+	detalle.Text = ""
+	detalle.Parent = banner
+
+	local botonZona = nil
+	if MOSTRAR_BOTON_ZONA then
+		botonZona = Instance.new("TextButton")
+		botonZona.Name = "BotonZona"
+		botonZona.AnchorPoint = Vector2.new(1, 0)
+		botonZona.Position = UDim2.new(1, -14, 0.16, 0)
+		botonZona.Size = UDim2.new(0, 118, 0, 34)
+		botonZona.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+		botonZona.BackgroundTransparency = 0.15
+		botonZona.BorderSizePixel = 0
+		botonZona.Font = Enum.Font.GothamBold
+		botonZona.TextSize = 12
+		botonZona.TextColor3 = Color3.fromRGB(255, 255, 255)
+		botonZona.Text = "MARCAR ZONA"
+		botonZona.Parent = gui
+
+		local zCorner = Instance.new("UICorner")
+		zCorner.CornerRadius = UDim.new(0, 9)
+		zCorner.Parent = botonZona
+
+		local zStroke = Instance.new("UIStroke")
+		zStroke.Color = Color3.fromRGB(160, 80, 255)
+		zStroke.Thickness = 1.6
+		zStroke.Parent = botonZona
+
+		botonZona.MouseButton1Click:Connect(function()
+			if zonaMarcada then
+				zonaMarcada = nil
+				botonZona.Text = "MARCAR ZONA"
+				zStroke.Color = Color3.fromRGB(160, 80, 255)
+			else
+				local char = LocalPlayer.Character
+				local root = char and char:FindFirstChild("HumanoidRootPart")
+				if root then
+					zonaMarcada = root.Position
+					botonZona.Text = "QUITAR ZONA"
+					zStroke.Color = Color3.fromRGB(45, 215, 110)
+				end
+			end
+		end)
+	end
+
+	return banner, botonZona
+end
+
+local bannerAdvertencia, botonZonaGui = crearGuiAlarma()
+
+local function obtenerParteZona()
+	local nombreParte = "ZonaAlarma_Part"
+	local parte = carpetaESP:FindFirstChild(nombreParte)
+
+	if not ALARMA_ZONA_ACTIVADA or not zonaMarcada then
+		if parte then parte:Destroy() end
+		return nil
+	end
+
+	if not parte then
+		parte = Instance.new("Part")
+		parte.Name = nombreParte
+		parte.Shape = Enum.PartType.Cylinder
+		parte.Anchored = true
+		parte.CanCollide = false
+		parte.CanTouch = false
+		parte.CanQuery = false
+		parte.Material = Enum.Material.Neon
+		parte.Color = Color3.fromRGB(255, 60, 85)
+		parte.Transparency = MOSTRAR_ANILLO_ZONA and 0.80 or 1
+		parte.Parent = carpetaESP
+	end
+
+	local radioStuds = RADIO_ZONA_METROS * METRO_A_STUDS * MULTIPLICADOR_ANILLO_ZONA
+	local diametro = radioStuds * 2
+	parte.Size = Vector3.new(0.25, diametro, diametro)
+	parte.Transparency = MOSTRAR_ANILLO_ZONA and 0.80 or 1
+	parte.CFrame = CFrame.new(zonaMarcada - Vector3.new(0, 2.5, 0))
+		* CFrame.Angles(0, 0, math.rad(90))
+
+	return parte
+end
+
+local function reproducirAlarmaEnZona(parteZona)
+	local ahora = os.clock()
+	if (ahora - ultimoPitido) < COOLDOWN_PITIDO then return end
+	ultimoPitido = ahora
+
+	if parteZona then
+		local sonidoParte = Instance.new("Sound")
+		sonidoParte.SoundId = SONIDO_ALARMA_ID
+		sonidoParte.Volume = 2.0
+		sonidoParte.RollOffMode = Enum.RollOffMode.Linear
+		sonidoParte.RollOffMinDistance = 15
+		sonidoParte.RollOffMaxDistance = 90
+		sonidoParte.Parent = parteZona
+		sonidoParte:Play()
+		task.delay(3.5, function()
+			if sonidoParte.Parent then sonidoParte:Destroy() end
+		end)
+	end
+
+	local sonidoGlobal = Instance.new("Sound")
+	sonidoGlobal.SoundId = SONIDO_ALARMA_ID
+	sonidoGlobal.Volume = 1.1
+	sonidoGlobal.Parent = SoundService
+	sonidoGlobal:Play()
+	task.delay(3.5, function()
+		if sonidoGlobal.Parent then sonidoGlobal:Destroy() end
+	end)
+end
+
+local function obtenerRivalesParaGlobo(referenciaPos)
+	local lista = {}
+	local radioStuds = RADIO_ZONA_METROS * METRO_A_STUDS
+	local miRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local distStuds = referenciaPos and (root.Position - referenciaPos).Magnitude
+					or (miRoot and (root.Position - miRoot.Position).Magnitude or 0)
+				local distMetros = distStuds / METRO_A_STUDS
+				if MOSTRAR_GLOBO_EN_TODOS_LOS_RIVALES or distStuds <= radioStuds then
+					table.insert(lista, { player = plr, metros = distMetros })
+				end
+			end
+		end
+	end
+	return lista
+end
+
+local function actualizarAlarmaZona()
+	if not bannerAdvertencia then return end
+
+	local parteZona = obtenerParteZona()
+	if not ALARMA_ZONA_ACTIVADA or not zonaMarcada or not parteZona then
+		bannerAdvertencia.Visible = false
+		if MOSTRAR_GLOBO_EN_TODOS_LOS_RIVALES or MOSTRAR_GLOBO_SIN_ZONA then
+			actualizarGlobosAdminSobreRivales(obtenerRivalesParaGlobo(nil))
+		else
+			actualizarGlobosAdminSobreRivales({})
+		end
+		return
+	end
+
+	local radioAlarmaStuds = RADIO_ZONA_METROS * METRO_A_STUDS
+	local radioAvisoStuds = RADIO_AVISO_METROS * METRO_A_STUDS
+
+	local intrusoAlarmaNombre = nil
+	local menorMetrosAlarma = RADIO_ZONA_METROS + 1
+	local rivalesEnZona = {}
+
+	local acercandoNombre = nil
+	local faltanMetrosBorde = RADIO_AVISO_METROS + 1
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local distStuds = (root.Position - zonaMarcada).Magnitude
+				local distMetros = distStuds / METRO_A_STUDS
+				if distStuds <= radioAlarmaStuds then
+					table.insert(rivalesEnZona, { player = plr, metros = distMetros })
+					if distMetros < menorMetrosAlarma then
+						menorMetrosAlarma = distMetros
+						intrusoAlarmaNombre = plr.DisplayName or plr.Name
+					end
+				elseif distStuds <= radioAvisoStuds then
+					local faltan = distMetros - RADIO_ZONA_METROS
+					if faltan < faltanMetrosBorde then
+						faltanMetrosBorde = faltan
+						acercandoNombre = plr.DisplayName or plr.Name
+					end
+				end
+			end
+		end
+	end
+
+	if MOSTRAR_GLOBO_EN_TODOS_LOS_RIVALES then
+		actualizarGlobosAdminSobreRivales(obtenerRivalesParaGlobo(zonaMarcada))
+	else
+		actualizarGlobosAdminSobreRivales(rivalesEnZona)
+	end
+
+	local titulo = bannerAdvertencia:FindFirstChild("Titulo")
+	local detalle = bannerAdvertencia:FindFirstChild("Detalle")
+	local stroke = bannerAdvertencia:FindFirstChildOfClass("UIStroke")
+
+	if intrusoAlarmaNombre then
+		bannerAdvertencia.Visible = true
+		if titulo then
+			titulo.Text = "ADVERTENCIA"
+			titulo.TextColor3 = Color3.fromRGB(255, 70, 95)
+		end
+		if stroke then
+			stroke.Color = Color3.fromRGB(255, 55, 85)
+		end
+		if detalle then
+			detalle.Text = string.format("%s • %.1fm de la zona", intrusoAlarmaNombre, menorMetrosAlarma)
+		end
+		parteZona.Color = Color3.fromRGB(255, 45, 70)
+		reproducirAlarmaEnZona(parteZona)
+	elseif acercandoNombre then
+		bannerAdvertencia.Visible = true
+		if titulo then
+			titulo.Text = "ACERCÁNDOSE"
+			titulo.TextColor3 = Color3.fromRGB(255, 200, 60)
+		end
+		if stroke then
+			stroke.Color = Color3.fromRGB(255, 195, 55)
+		end
+		if detalle then
+			detalle.Text = string.format("%s • faltan %.1fm para entrar", acercandoNombre, math.max(0.1, faltanMetrosBorde))
+		end
+		parteZona.Color = Color3.fromRGB(255, 195, 55)
+	else
+		bannerAdvertencia.Visible = false
+		parteZona.Color = Color3.fromRGB(255, 60, 85)
+	end
+end
+
+if USAR_POSICION_ACTUAL_AL_INICIAR and not zonaMarcada then
+	local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	local root = char and char:WaitForChild("HumanoidRootPart", 5)
+	if root then
+		zonaMarcada = root.Position
+		if botonZonaGui then
+			botonZonaGui.Text = "QUITAR ZONA"
+			local st = botonZonaGui:FindFirstChildOfClass("UIStroke")
+			if st then st.Color = Color3.fromRGB(45, 215, 110) end
+		end
+	end
+end
+
+task.spawn(function()
+	while true do
+		local idsActivos = {}
+		local estadoSkin = { dentro = false }
+		local bases = obtenerBases()
+
+		for _, base in ipairs(bases) do
+			pcall(actualizarESP, base, idsActivos, estadoSkin)
+		end
+
+		actualizarSkinEnBase(estadoSkin.dentro)
+		pcall(actualizarESPBrainrots, bases)
+		pcall(actualizarAlarmaZona)
+		limpiarObsoletos(idsActivos)
+		task.wait(0.35)
+	end
+end)
